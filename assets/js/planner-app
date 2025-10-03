@@ -1,0 +1,479 @@
+/**
+ * GlucoMeals Weekly Meal Planner Frontend JavaScript
+ * Version: 1.0.0
+ */
+ 
+/**
+ * Main Alpine.js Application
+ */
+function glucoMealsApp() {
+	return {
+    	// Current step in the flow
+    	currentStep: 1,
+    	
+    	// Loading states
+    	isLoading: false,
+    	isGenerating: false,
+    	loadingStep: 0,
+    	
+    	// Selected day for viewing
+    	selectedDay: 0,
+    	
+    	// Day names
+    	dayNames: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+    	
+    	// Cuisine options
+    	cuisineOptions: [
+        	'Mediterranean',
+        	'Mexican',
+        	'Asian',
+        	'American',
+        	'Indian',
+        	'Italian',
+        	'Soul Food',
+        	'Middle Eastern'
+    	],
+    	
+    	// Dietary restriction options
+    	restrictionOptions: [
+        	'Vegetarian',
+        	'Vegan',
+        	'Gluten-free',
+        	'Dairy-free',
+        	'Low-sodium',
+        	'Keto'
+    	],
+    	
+    	// User profile data
+    	profile: {
+        	diabetesType: '',
+        	a1c: '',
+        	targetRange: '',
+        	budget: '',
+        	location: '',
+        	cuisines: [],
+        	restrictions: [],
+        	calories: ''
+    	},
+    	
+    	// Generated weekly meal plan
+    	weeklyPlan: null,
+    	
+  	  // Current plan ID (after saving)
+    	currentPlanId: null,
+    	
+    	/**
+     	* Initialize the app
+     	*/
+    	init() {
+        	console.log('GlucoMeals Planner initialized');
+        	
+        	// Load saved profile if exists
+        	this.loadSavedProfile();
+        	
+        	// Check for return from Stripe checkout
+        	this.checkStripeReturn();
+    	},
+    	
+    	/**
+     	* Check if user can proceed to next step
+     	*/
+    	get canProceed() {
+        	return this.profile.diabetesType &&
+               	this.profile.targetRange &&
+               	this.profile.budget &&
+               	this.profile.location &&
+               	!this.isGenerating;
+    	},
+    	
+	    /**
+     	* Generate weekly meal plan
+     	*/
+    	async generateWeeklyPlan() {
+        	// Validation
+        	if (!this.canProceed) {
+            	this.showError('Please fill in all required fields');
+            	return;
+        	}
+        	
+        	// Check login status for free tier limits
+        	if (!window.glucoMealsData.isLoggedIn) {
+            	const shouldContinue = confirm(
+                	'Create a free account to save your meal plans and track your progress. Continue as guest?'
+            	);
+            	if (!shouldContinue) {
+                	window.location.href = window.glucoMealsData.siteUrl + '/wp-login.php?action=register';
+                	return;
+            	}
+        	}
+        	
+        	// Start loading
+        	this.isGenerating = true;
+        	this.isLoading = true;
+        	this.currentStep = 2;
+        	this.loadingStep = 0;
+      	  
+        	// Animate loading steps
+        	this.animateLoadingSteps();
+        	
+        	try {
+            	// Save profile for future use
+            	this.saveProfile();
+            	
+            	// Call WordPress AJAX endpoint
+            	const response = await fetch(window.glucoMealsData.ajaxUrl, {
+                	method: 'POST',
+                	headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                	},
+                	body: new URLSearchParams({
+                        action: 'generate_weekly_meal_plan',
+                        nonce: window.glucoMealsData.nonce,
+                        profile: JSON.stringify(this.profile)
+                	})
+            	});
+            	
+            	const data = await response.json();
+            	
+            	if (data.success) {
+                	this.weeklyPlan = data.data.weekly_plan;
+                	this.currentPlanId = data.data.plan_id;
+                	
+                	// Track analytics
+                	this.trackEvent('meal_plan_generated', {
+                        plan_id: this.currentPlanId,
+                        diabetes_type: this.profile.diabetesType,
+                        subscription_tier: window.glucoMealsData.subscriptionTier
+                	});
+                	
+                	console.log('Meal plan generated:', this.weeklyPlan);
+            	} else {
+                	// Handle error
+                	if (data.data && data.data.upgrade_required) {
+                        this.showUpgradeModal();
+                	} else {
+                        this.showError(data.data?.message || 'Error generating meal plan. Please try again.');
+                        this.currentStep = 1;
+                	}
+            	}
+        	} catch (error) {
+            	console.error('Error generating meal plan:', error);
+            	this.showError('Network error. Please check your connection and try again.');
+            	this.currentStep = 1;
+        	} finally {
+            	this.isGenerating = false;
+            	this.isLoading = false;
+        	}
+    	},
+    	
+    	/**
+     	* Animate loading steps
+     	*/
+    	animateLoadingSteps() {
+        	const steps = [1, 2, 3, 4];
+        	steps.forEach((step, index) => {
+            	setTimeout(() => {
+                	this.loadingStep = step;
+            	}, index * 800);
+        	});
+    	},
+    	
+    	/**
+     	* Save user profile to localStorage
+     	*/
+    	saveProfile() {
+        	try {
+            	localStorage.setItem('glucomeals_profile', JSON.stringify(this.profile));
+        	} catch (e) {
+            	console.warn('Could not save profile to localStorage:', e);
+        	}
+    	},
+    	
+    	/**
+     	* Load saved profile from localStorage
+     	*/
+    	loadSavedProfile() {
+        	try {
+            	const saved = localStorage.getItem('glucomeals_profile');
+            	if (saved) {
+                	const profile = JSON.parse(saved);
+                	// Only load if not empty
+                	if (profile.diabetesType || profile.location) {
+                        this.profile = { ...this.profile, ...profile };
+                        console.log('Loaded saved profile');
+                	}
+            	}
+        	} catch (e) {
+            	console.warn('Could not load saved profile:', e);
+        	}
+    	},
+    	
+    	/**
+     	* Export shopping list
+     	*/
+    	async exportShoppingList(type) {
+        	if (!this.currentPlanId) {
+            	this.showError('No meal plan to export');
+            	return;
+        	}
+        	
+        	try {
+            	const response = await fetch(window.glucoMealsData.ajaxUrl, {
+                	method: 'POST',
+                	headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                	},
+                	body: new URLSearchParams({
+                        action: 'export_shopping_list',
+        	            nonce: window.glucoMealsData.nonce,
+                        plan_id: this.currentPlanId,
+                        export_type: type
+                	})
+            	});
+            	
+            	const data = await response.json();
+            	
+            	if (data.success) {
+                	this.showSuccess(data.data.message || 'Shopping list exported successfully!');
+                	
+                	// Track analytics
+                	this.trackEvent('shopping_list_exported', {
+                        plan_id: this.currentPlanId,
+                        export_type: type
+                	});
+            	} else {
+                	this.showError(data.data?.message || 'Error exporting shopping list');
+            	}
+        	} catch (error) {
+            	console.error('Error exporting shopping list:', error);
+            	this.showError('Network error. Please try again.');
+        	}
+    	},
+    	
+    	/**
+     	* Download meal plan as PDF
+     	*/
+    	async downloadPDF() {
+        	if (!this.currentPlanId) {
+            	this.showError('No meal plan to download');
+            	return;
+        	}
+        	
+        	// For now, use browser print
+        	window.print();
+        	
+        	// Track analytics
+        	this.trackEvent('meal_plan_downloaded', {
+            	plan_id: this.currentPlanId
+        	});
+        	
+        	// TODO: Implement proper PDF generation on backend
+    	},
+    	
+    	/**
+     	* Start Stripe checkout
+     	*/
+    	async startCheckout(planType, billingPeriod = 'monthly') {
+        	if (!window.glucoMealsData.isLoggedIn) {
+            	alert('Please log in or create an account to subscribe');
+            	window.location.href = window.glucoMealsData.siteUrl + '/wp-login.php?action=register';
+            	return;
+        	}
+        	
+        	try {
+            	const response = await fetch(window.glucoMealsData.ajaxUrl, {
+                	method: 'POST',
+                	headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                	},
+                	body: new URLSearchParams({
+                        action: 'create_checkout_session',
+                        nonce: window.glucoMealsData.nonce,
+                        plan_type: planType,
+                        billing_period: billingPeriod
+                	})
+            	});
+            	
+            	const data = await response.json();
+            	
+            	if (data.success) {
+                	// Redirect to Stripe Checkout
+                	window.location.href = data.data.checkout_url;
+            	} else {
+                	this.showError(data.data?.message || 'Error starting checkout');
+            	}
+        	} catch (error) {
+            	console.error('Error starting checkout:', error);
+            	this.showError('Network error. Please try again.');
+        	}
+    	},
+    	
+    	/**
+     	* Check for Stripe checkout return
+     	*/
+    	checkStripeReturn() {
+        	const urlParams = new URLSearchParams(window.location.search);
+        	const success = urlParams.get('success');
+        	const sessionId = urlParams.get('session_id');
+        	
+        	if (success === 'true' && sessionId) {
+            	this.showSuccess('Subscription activated! Welcome to GlucoMeals Premium! 🎉');
+            	
+            	// Clean up URL
+            	window.history.replaceState({}, document.title, window.location.pathname);
+        	}
+    	},
+    	
+    	/**
+     	* Track analytics event
+     	*/
+    	async trackEvent(eventType, eventData = {}) {
+        	try {
+            	await fetch(window.glucoMealsData.ajaxUrl, {
+                	method: 'POST',
+                	headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                	},
+                	body: new URLSearchParams({
+                        action: 'track_planner_event',
+                        nonce: window.glucoMealsData.nonce,
+        	            event_type: eventType,
+                        event_data: JSON.stringify(eventData)
+                	})
+            	});
+        	} catch (error) {
+            	console.warn('Analytics tracking failed:', error);
+        	}
+	    },
+    	
+    	/**
+     	* Show error message
+     	*/
+    	showError(message) {
+        	alert('❌ ' + message);
+        	// TODO: Implement better notification system (toast, modal, etc.)
+    	},
+    	
+    	/**
+     	* Show success message
+     	*/
+    	showSuccess(message) {
+        	alert('✅ ' + message);
+        	// TODO: Implement better notification system
+    	},
+    	
+    	/**
+     	* Show upgrade modal
+     	*/
+    	showUpgradeModal() {
+        	const message = 'Free plan limit reached. You can generate 1 meal plan per month.\n\n' +
+                          'Upgrade to Premium for:\n' +
+                          '✓ Unlimited weekly meal plans\n' +
+                          '✓ Save and track all your plans\n' +
+                          '✓ Advanced glucose predictions\n' +
+                          '✓ Priority support\n\n' +
+                          'Only $19.99/month. Upgrade now?';
+        	
+        	if (confirm(message)) {
+            	window.location.href = window.glucoMealsData.siteUrl + '/pricing/';
+        	}
+    	}
+	};
+}
+ 
+/**
+ * Initialize when DOM is ready
+ */
+document.addEventListener('DOMContentLoaded', function() {
+	console.log('GlucoMeals Planner: DOM loaded');
+	
+	// Alpine.js will automatically initialize the app
+	// Additional jQuery-based functionality can go here if needed
+});
+ 
+/**
+ * Additional helper functions
+ */
+ 
+// Format currency
+function formatCurrency(amount) {
+	return new Intl.NumberFormat('en-US', {
+    	style: 'currency',
+    	currency: 'USD'
+	}).format(amount);
+}
+ 
+// Format date
+function formatDate(dateString) {
+	return new Intl.DateTimeFormat('en-US', {
+    	weekday: 'long',
+    	year: 'numeric',
+    	month: 'long',
+    	day: 'numeric'
+	}).format(new Date(dateString));
+}
+ 
+// Debounce function for input fields
+function debounce(func, wait) {
+	let timeout;
+	return function executedFunction(...args) {
+    	const later = () => {
+        	clearTimeout(timeout);
+        	func(...args);
+    	};
+    	clearTimeout(timeout);
+    	timeout = setTimeout(later, wait);
+	};
+}
+ 
+// Track page visibility for analytics
+document.addEventListener('visibilitychange', function() {
+	if (document.hidden) {
+    	console.log('GlucoMeals: Page hidden');
+	} else {
+    	console.log('GlucoMeals: Page visible');
+	}
+});
+ 
+// Handle beforeunload for unsaved changes
+window.addEventListener('beforeunload', function(e) {
+	const plannerWidget = document.querySelector('#glucomeals-planner-widget');
+	if (!plannerWidget) return;
+	
+	// Check if user is in middle of generating a plan
+	const alpineData = Alpine.$data(plannerWidget);
+	if (alpineData && alpineData.isGenerating) {
+    	e.preventDefault();
+    	e.returnValue = 'Your meal plan is still being generated. Are you sure you want to leave?';
+    	return e.returnValue;
+	}
+});
+ 
+// Service Worker registration for PWA (optional future enhancement)
+if ('serviceWorker' in navigator) {
+	// Uncomment to enable PWA functionality
+	// navigator.serviceWorker.register('/sw.js')
+	// 	.then(reg => console.log('Service Worker registered'))
+	// 	.catch(err => console.log('Service Worker registration failed'));
+}
+ 
+// Add to home screen prompt (PWA)
+let deferredPrompt;
+window.addEventListener('beforeinstallprompt', (e) => {
+	e.preventDefault();
+	deferredPrompt = e;
+	console.log('GlucoMeals: Install prompt available');
+	// TODO: Show custom install button
+});
+ 
+// Console branding
+console.log(
+	'%cGlucoMeals',
+	'font-size: 24px; font-weight: bold; color: #2563eb;'
+);
+console.log(
+	'%cAI-Powered Weekly Meal Planning for Diabetes Control',
+	'font-size: 14px; color: #059669;'
+);
+console.log('Version: 1.0.0');
+console.log('Need help? Contact: support@glucomeals.com');
